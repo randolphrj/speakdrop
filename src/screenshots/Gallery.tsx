@@ -406,7 +406,9 @@ export function ScreenshotGallery() {
             defaultHotkey="Fn"
             isMac
             permissions={{ hotkeyError: null }}
-            region="EU"
+            region="us-west"
+            regionPreference="auto"
+            onChangeRegionPreference={() => {}}
             version="0.1.0"
             onDone={noop}
             onOpenLogs={noop}

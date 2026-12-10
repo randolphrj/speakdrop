@@ -15,9 +15,73 @@ fn region_from_timezone(tz: &str) -> &'static str {
     }
 }
 
+pub const US_WEST: &str = "us-west";
+pub const EU_WEST: &str = "eu-west";
+/// Region preference value meaning "pick from the time zone, with fallback".
+pub const AUTO: &str = "auto";
+
+/// Region to try first for a preference ("auto", "us-west" or "eu-west").
+pub fn preferred_region(preference: &str, detected: &'static str) -> &'static str {
+    match preference {
+        US_WEST => US_WEST,
+        EU_WEST => EU_WEST,
+        _ => detected,
+    }
+}
+
+/// The other Gladia live region, used when the first one is unavailable.
+pub fn fallback_region(region: &str) -> &'static str {
+    if region == US_WEST {
+        EU_WEST
+    } else {
+        US_WEST
+    }
+}
+
+/// Whether a session error means the region itself is down (HTTP 502/503/504
+/// from Gladia when creating the session or opening its WebSocket), as opposed
+/// to a problem a retry elsewhere wouldn't fix, such as a bad API key.
+pub fn is_region_outage(error: &str) -> bool {
+    ["502 Bad Gateway", "503 Service Unavailable", "504 Gateway Timeout"]
+        .iter()
+        .any(|status| error.contains(status))
+}
+
 #[cfg(test)]
 mod tests {
     use super::region_from_timezone;
+    use super::{fallback_region, is_region_outage, preferred_region};
+
+    #[test]
+    fn preference_overrides_detection_and_auto_uses_it() {
+        assert_eq!(preferred_region("auto", "us-west"), "us-west");
+        assert_eq!(preferred_region("auto", "eu-west"), "eu-west");
+        assert_eq!(preferred_region("eu-west", "us-west"), "eu-west");
+        assert_eq!(preferred_region("us-west", "eu-west"), "us-west");
+        assert_eq!(preferred_region("bogus", "us-west"), "us-west");
+    }
+
+    #[test]
+    fn fallback_is_the_other_region() {
+        assert_eq!(fallback_region("us-west"), "eu-west");
+        assert_eq!(fallback_region("eu-west"), "us-west");
+    }
+
+    #[test]
+    fn recognises_gladia_outage_errors_only() {
+        // Exactly what the 2026-12-10 US West outage produced.
+        assert!(is_region_outage(
+            "WebSocket error: HTTP error: 503 Service Unavailable"
+        ));
+        assert!(is_region_outage(
+            "WebSocket error: Failed to create session: 503 Service Unavailable"
+        ));
+        assert!(is_region_outage("Failed to create session: 502 Bad Gateway"));
+        assert!(!is_region_outage(
+            "WebSocket error: Failed to create session: 401 Unauthorized"
+        ));
+        assert!(!is_region_outage("HTTP error: error sending request"));
+    }
 
     // --- Americas → us-west ---
 

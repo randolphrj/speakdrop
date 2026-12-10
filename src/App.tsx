@@ -8,6 +8,7 @@ import type {
   AudioDeviceInfo,
   AudioDeviceSelection,
   ActivationMode,
+  RegionPreference,
 } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
@@ -183,6 +184,9 @@ export default function App() {
   const [audioDevices, setAudioDevices] = useState<AudioDeviceInfo[]>([]);
   const [platform, setPlatform] = useState<string>("macos");
   const [region, setRegion] = useState<string>("");
+  // null until loaded, so the default is never saved over the stored choice.
+  const [regionPreference, setRegionPreference] =
+    useState<RegionPreference | null>(null);
   const [appVersion, setAppVersion] = useState<string>("");
   const [languageDropdownOpen, setLanguageDropdownOpen] = useState(false);
   const [activationDropdownOpen, setActivationDropdownOpen] = useState(false);
@@ -331,6 +335,10 @@ export default function App() {
       console.error,
     );
   }, [settings.activationMode]);
+  const handleChangeRegionPreference = (preference: RegionPreference) => {
+    setRegionPreference(preference);
+    invoke("save_region_preference", { preference }).catch(console.error);
+  };
   useEffect(() => {
     if (!audioDeviceSelectionLoaded.current) return;
     invoke("save_audio_device_selection", {
@@ -540,6 +548,11 @@ export default function App() {
       const savedActivationMode = await invoke<ActivationMode>(
         "get_activation_mode",
       ).catch(() => "push-to-talk" as ActivationMode);
+
+      const savedRegionPreference = await invoke<RegionPreference>(
+        "get_region_preference",
+      ).catch(() => "auto" as RegionPreference);
+      setRegionPreference(savedRegionPreference);
 
       const savedAudioDeviceSelection = await invoke<AudioDeviceSelection>(
         "get_audio_device_selection",
@@ -1409,6 +1422,9 @@ export default function App() {
         }
         await invoke("subscribe_to_transcriptions");
         sessionInitialized.current = true;
+        invoke<string>("get_region")
+          .then(setRegion)
+          .catch(() => {});
       }
     } catch (e) {
       if (activeCaptureIdRef.current !== captureId) return;
@@ -1889,6 +1905,8 @@ export default function App() {
               isMac={isMac}
               permissions={permissions}
               region={region}
+              regionPreference={regionPreference ?? "auto"}
+              onChangeRegionPreference={handleChangeRegionPreference}
               version={appVersion}
               onDone={() => setNavScreen("home")}
               onOpenLogs={() => invoke("open_log_folder").catch(console.error)}

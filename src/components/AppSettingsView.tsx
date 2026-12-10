@@ -1,4 +1,9 @@
-import type { AppSettings, AudioDeviceInfo } from "../types";
+import { useEffect, useRef, useState } from "react";
+import type {
+  AppSettings,
+  AudioDeviceInfo,
+  RegionPreference,
+} from "../types";
 import {
   formatKeySymbol,
   sortKeys,
@@ -28,6 +33,8 @@ export function AppSettingsView({
   cancelCapture,
   saveCapture,
   handleResetHotkey,
+  regionPreference,
+  onChangeRegionPreference,
   defaultHotkey,
   isMac,
   permissions,
@@ -63,6 +70,8 @@ export function AppSettingsView({
   isMac: boolean;
   permissions: { hotkeyError: string | null };
   region: string;
+  regionPreference: RegionPreference;
+  onChangeRegionPreference: (preference: RegionPreference) => void;
   version: string;
   onDone: () => void;
   onOpenLogs: () => void;
@@ -75,6 +84,22 @@ export function AppSettingsView({
     ));
 
   const regionLabel = region || null;
+
+  const [regionDropdownOpen, setRegionDropdownOpen] = useState(false);
+  const regionDropdownRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!regionDropdownOpen) return;
+    const closeOnOutsideClick = (event: MouseEvent) => {
+      if (!regionDropdownRef.current?.contains(event.target as Node)) {
+        setRegionDropdownOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", closeOnOutsideClick);
+    return () => document.removeEventListener("mousedown", closeOnOutsideClick);
+  }, [regionDropdownOpen]);
+  const selectedRegionLabel =
+    REGION_OPTIONS.find((option) => option.value === regionPreference)
+      ?.label ?? REGION_OPTIONS[0].label;
 
   const currentHotkeyParts = parseHotkeyParts(settings.hotkey);
   const defaultDevice = audioDevices.find((device) => device.isDefault);
@@ -330,6 +355,52 @@ export function AppSettingsView({
       </div>
 
       <div className="form-group">
+        <label className="form-label">
+          Transcription region
+          <InfoTooltip label="About transcription region">
+            <strong>Transcription region</strong>
+            Which Gladia data center processes your audio. Automatic picks the
+            nearest one from your time zone, and switches to the other region
+            for a while if that one is unavailable. Choosing a region always
+            uses it, even during an outage.
+          </InfoTooltip>
+        </label>
+        <div
+          className={`multi-select ${regionDropdownOpen ? "open" : ""}`}
+          ref={regionDropdownRef}
+        >
+          <button
+            type="button"
+            className="form-input multi-select-trigger"
+            onClick={() => setRegionDropdownOpen((open) => !open)}
+            aria-haspopup="listbox"
+            aria-expanded={regionDropdownOpen}
+          >
+            <span>{selectedRegionLabel}</span>
+          </button>
+          {regionDropdownOpen && (
+            <div className="multi-select-dropdown">
+              <div className="multi-select-options" role="listbox">
+                {REGION_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    className={`dropdown-option ${option.value === regionPreference ? "selected" : ""}`}
+                    onClick={() => {
+                      onChangeRegionPreference(option.value);
+                      setRegionDropdownOpen(false);
+                    }}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="form-group">
         <label className="form-label">Diagnostics</label>
         <p className="setup-desc setup-desc--tight">
           If transcription fails, open the logs folder and share the log file so
@@ -352,3 +423,9 @@ export function AppSettingsView({
     </SettingsPageLayout>
   );
 }
+
+const REGION_OPTIONS: Array<{ value: RegionPreference; label: string }> = [
+  { value: "auto", label: "Automatic" },
+  { value: "us-west", label: "US West" },
+  { value: "eu-west", label: "EU West" },
+];

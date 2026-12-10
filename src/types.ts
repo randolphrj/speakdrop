@@ -7,6 +7,7 @@ export type AppPhase =
   | "done"
   | "error";
 export type ActivationMode = "toggle" | "push-to-talk";
+export type RegionPreference = "auto" | "us-west" | "eu-west";
 
 export type AudioDeviceSelection =
   | { mode: "automatic" }

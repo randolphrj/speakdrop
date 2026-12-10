@@ -39,6 +39,10 @@ struct Config {
     /// How the trigger key starts a dictation: "push-to-talk" (hold) or
     /// "toggle" (press once to start, once to stop).
     activation_mode: Option<String>,
+    /// Gladia live region: "auto" (from the time zone, falling back to the
+    /// other region during an outage), "us-west" or "eu-west". Missing = auto.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    region_preference: Option<String>,
     custom_vocabulary: Option<Vec<CustomVocabEntry>>,
     /// Endpointing duration (seconds of silence before an utterance is
     /// considered final). Missing (older config files) defaults to 0.1 —
@@ -68,6 +72,7 @@ impl Default for Config {
             code_switching: Some(false),
             copy_to_clipboard: Some(false),
             activation_mode: Some(DEFAULT_ACTIVATION_MODE.to_string()),
+            region_preference: None,
             custom_vocabulary: Some(default_custom_vocabulary()),
             endpointing: Some(DEFAULT_ENDPOINTING),
             audio_device_selection: Some(AudioDeviceSelection::Automatic),
@@ -511,6 +516,32 @@ pub async fn get_activation_mode() -> Result<String, String> {
             .activation_mode
             .clone()
             .unwrap_or_else(|| DEFAULT_ACTIVATION_MODE.to_string())
+    })
+}
+
+#[tauri::command]
+pub async fn save_region_preference(preference: String) -> Result<(), String> {
+    if ![crate::region::AUTO, crate::region::US_WEST, crate::region::EU_WEST]
+        .contains(&preference.as_str())
+    {
+        return Err(format!("Unknown region: {preference}"));
+    }
+    with_config(|config| {
+        config.region_preference = Some(preference);
+    })
+}
+
+#[tauri::command]
+pub async fn get_region_preference() -> Result<String, String> {
+    region_preference()
+}
+
+pub fn region_preference() -> Result<String, String> {
+    read_config(|config| {
+        config
+            .region_preference
+            .clone()
+            .unwrap_or_else(|| crate::region::AUTO.to_string())
     })
 }
 

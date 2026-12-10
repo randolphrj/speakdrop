@@ -66,7 +66,26 @@ pub struct AppState {
     pub subscription_active: Arc<std::sync::atomic::AtomicBool>,
     pub audio_sender: Arc<TokioMutex<Option<tokio::task::JoinHandle<()>>>>,
     pub tray_animation: Arc<TokioMutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
+    /// Region detected from the time zone at startup.
     pub region: &'static str,
+    /// Region the most recent session actually used (shown in App settings).
+    pub active_region: std::sync::Mutex<&'static str>,
+    /// A region that recently answered with an outage error, and when.
+    pub region_down: std::sync::Mutex<Option<(&'static str, Instant)>>,
+}
+
+/// After an outage, keep using the fallback region for this long before
+/// trying the usual one again.
+const REGION_OUTAGE_MEMORY: Duration = Duration::from_secs(10 * 60);
+
+fn region_marked_down(
+    mark: Option<(&'static str, Instant)>,
+    region: &str,
+    now: Instant,
+) -> bool {
+    mark.is_some_and(|(down, since)| {
+        down == region && now.saturating_duration_since(since) < REGION_OUTAGE_MEMORY
+    })
 }
 
 const TRAY_ID: &str = "main-tray";
@@ -305,9 +324,20 @@ async fn init_gladia_session(
         .await
         .map_err(|error| format!("Failed to join audio preparation task: {error}"))?
         .map_err(|error| error.to_string())?;
+    // Region: the user's choice, or in Automatic mode the time-zone region,
+    // skipping it while it is known to be down.
+    let preference = config::region_preference().unwrap_or_else(|_| region::AUTO.to_string());
+    let automatic = preference == region::AUTO;
+    let mut session_region = region::preferred_region(&preference, state.region);
+    if automatic
+        && region_marked_down(*state.region_down.lock().unwrap(), session_region, Instant::now())
+    {
+        session_region = region::fallback_region(session_region);
+    }
     log::info!(
-        "initialising Gladia session (region={}, sample_rate={}, code_switching={})",
-        state.region,
+        "initialising Gladia session (region={}, preference={}, sample_rate={}, code_switching={})",
+        session_region,
+        preference,
         sample_rate,
         code_switching.unwrap_or(false)
     );
@@ -321,17 +351,49 @@ async fn init_gladia_session(
         Some(endpointing) => endpointing,
         None => config::endpointing()?,
     };
-    gladia
+    let mut result = gladia
         .init_session(
             &api_key,
-            languages,
+            languages.clone(),
             code_switching.unwrap_or(false),
-            custom_vocabulary,
+            custom_vocabulary.clone(),
             endpointing,
-            state.region,
+            session_region,
         )
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+
+    // Automatic mode: if the region is down, retry once in the other region.
+    // Audio captured meanwhile waits in the sender queue, so nothing is lost.
+    if let Err(error) = &result {
+        if automatic && region::is_region_outage(error) {
+            let fallback = region::fallback_region(session_region);
+            log::warn!("[region] {session_region} unavailable ({error}); retrying in {fallback}");
+            *state.region_down.lock().unwrap() = Some((session_region, Instant::now()));
+            session_region = fallback;
+            result = gladia
+                .init_session(
+                    &api_key,
+                    languages,
+                    code_switching.unwrap_or(false),
+                    custom_vocabulary,
+                    endpointing,
+                    session_region,
+                )
+                .await
+                .map_err(|e| e.to_string());
+        }
+    }
+
+    if result.is_ok() {
+        *state.active_region.lock().unwrap() = session_region;
+        let mut down = state.region_down.lock().unwrap();
+        if down.is_some_and(|(region, _)| region == session_region) {
+            log::info!("[region] {session_region} is working again");
+            *down = None;
+        }
+    }
+    result
 }
 
 #[tauri::command]
@@ -813,6 +875,22 @@ mod readiness_tests {
 }
 
 #[cfg(test)]
+mod region_outage_tests {
+    use super::{region_marked_down, REGION_OUTAGE_MEMORY};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_down_region_is_skipped_for_ten_minutes_only() {
+        let since = Instant::now();
+        let mark = Some(("us-west", since));
+        assert!(region_marked_down(mark, "us-west", since + Duration::from_secs(60)));
+        assert!(!region_marked_down(mark, "eu-west", since));
+        assert!(!region_marked_down(mark, "us-west", since + REGION_OUTAGE_MEMORY));
+        assert!(!region_marked_down(None, "us-west", since));
+    }
+}
+
+#[cfg(test)]
 mod silence_watch_tests {
     use super::DigitalSilenceWatch;
 
@@ -1060,7 +1138,7 @@ fn send_paste_keystroke() -> Result<(), String> {
 
 #[tauri::command]
 fn get_region(state: State<'_, AppState>) -> String {
-    state.region.to_string()
+    state.active_region.lock().unwrap().to_string()
 }
 
 /// Reveal the folder containing the rolling log file (e.g.
@@ -1364,6 +1442,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
+            let detected_region = region::detect_region();
             for outcome in &migration_outcomes {
                 log::info!("[migration] {outcome}");
             }
@@ -1388,7 +1467,9 @@ fn main() {
                 subscription_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 audio_sender: Arc::new(TokioMutex::new(None)),
                 tray_animation: Arc::new(TokioMutex::new(None)),
-                region: region::detect_region(),
+                region: detected_region,
+                active_region: std::sync::Mutex::new(detected_region),
+                region_down: std::sync::Mutex::new(None),
             });
 
             let current_version = env!("CARGO_PKG_VERSION");
@@ -1550,6 +1631,8 @@ fn main() {
             config::get_copy_to_clipboard,
             config::save_activation_mode,
             config::get_activation_mode,
+            config::save_region_preference,
+            config::get_region_preference,
             config::save_audio_device_selection,
             config::get_audio_device_selection,
             vocabulary::save_custom_vocabulary,
